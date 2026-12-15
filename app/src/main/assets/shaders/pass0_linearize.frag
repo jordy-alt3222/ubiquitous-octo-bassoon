@@ -13,6 +13,9 @@ uniform vec2  uOutSize;     // virtual raster size: (columns, lines)
 uniform vec4  uContentRect; // where the picture sits inside the tube, tube-uv (minX,minY,maxX,maxY)
 uniform vec2  uSrcSize;     // decoded video size in pixels
 uniform float uSaturation;
+uniform float uGain;        // brightness pre-gain (Tune > Brightness for CRT-Royale presets)
+uniform float uEncodeGamma; // 0 = output linear light (built-in pipeline);
+                            // >0 = re-encode with this gamma (input for CRT-Royale, which linearises itself)
 out vec4 fragColor;
 
 vec3 fetchLinear(vec2 c) {
@@ -40,6 +43,7 @@ void main() {
     }
     acc /= 64.0;
     float l = dot(acc, vec3(0.2126, 0.7152, 0.0722));
-    acc = max(mix(vec3(l), acc, uSaturation), 0.0);
+    acc = max(mix(vec3(l), acc, uSaturation), 0.0) * uGain;
+    if (uEncodeGamma > 0.0) acc = pow(clamp(acc, 0.0, 1.0), vec3(1.0 / uEncodeGamma));
     fragColor = vec4(acc, 1.0);
 }

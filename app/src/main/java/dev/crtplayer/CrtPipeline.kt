@@ -100,6 +100,12 @@ class CrtPipeline(private val assets: AssetManager) {
     private val tG2 = Target("glow")
     private val tH1 = Target("haloH")
     private val tH2 = Target("halo")
+    private val tOrig = Target("royaleOriginal")
+    private val chains = HashMap<String, RetroShaderChain>()
+    private val failedChains = HashSet<String>()
+
+    /** Called (GL thread) if a CRT-Royale chain cannot be built on this device. */
+    var onChainError: ((String) -> Unit)? = null
 
     fun init() {
         val vs = compile(GLES30.GL_VERTEX_SHADER, source(false, "fullscreen.vert"), "fullscreen.vert")
@@ -115,7 +121,9 @@ class CrtPipeline(private val assets: AssetManager) {
     }
 
     fun release() {
-        listOf(tA, tB, tG1, tG2, tH1, tH2).forEach { it.release() }
+        listOf(tA, tB, tG1, tG2, tH1, tH2, tOrig).forEach { it.release() }
+        chains.values.forEach { it.release() }
+        chains.clear()
         listOf(pLinear, pBeam, pBlur, pFinal, pBypass).forEach { GLES30.glDeleteProgram(it.id) }
         if (vao != 0) GLES30.glDeleteVertexArrays(1, intArrayOf(vao), 0)
     }
@@ -164,6 +172,8 @@ class CrtPipeline(private val assets: AssetManager) {
             return
         }
 
+        if (p.isRoyale && renderRoyale(oesTex, texMatrix, videoW, videoH, videoAspect, transfer, p, fast, outW, outH)) return
+
         val l = computeLayout(p, outW, outH, videoAspect)
         val tubePx = l.tubeW.roundToInt().coerceAtMost(4096)
         tA.ensure(l.cols, l.lines)
@@ -181,6 +191,7 @@ class CrtPipeline(private val assets: AssetManager) {
         pLinear.f2("uSrcSize", videoW.toFloat(), videoH.toFloat())
         pLinear.f1("uSaturation", p.saturation)
         pLinear.i1("uTransfer", transfer); pLinear.f1("uCrtGamma", p.crtGamma)
+        pLinear.f1("uGain", 1f); pLinear.f1("uEncodeGamma", 0f)
         draw()
 
         // P1: horizontal beam spot + misconvergence.
@@ -217,6 +228,64 @@ class CrtPipeline(private val assets: AssetManager) {
         pFinal.f1("uBrightness", p.brightness); pFinal.f1("uVignette", p.vignette)
         pFinal.f1("uOutGamma", p.outGamma); pFinal.i1("uFast", if (fast) 1 else 0)
         draw()
+    }
+
+    /**
+     * CRT-Royale path: our pass 0 turns the video into a gamma-encoded frame at CRT raster size
+     * (what a RetroArch core would hand Royale), then libretro's passes run unchanged.
+     * Returns false if the chain could not be built, so the caller falls back to built-in shaders.
+     */
+    /** Compile a Royale chain ahead of playback so the first frames don't stall. */
+    fun prewarm(p: CrtPreset) {
+        if (!p.isRoyale || p.chain in chains || p.chain in failedChains) return
+        try {
+            chains[p.chain] = RetroShaderChain(assets, p.chain).also { it.init() }
+        } catch (e: RuntimeException) {
+            Log.e(TAG, "CRT-Royale chain ${p.chain} failed", e)
+            failedChains += p.chain
+            onChainError?.invoke(e.message ?: "unknown error")
+        }
+    }
+
+    private fun renderRoyale(
+        oesTex: Int, texMatrix: FloatArray, videoW: Int, videoH: Int, videoAspect: Float, transfer: Int,
+        p: CrtPreset, fast: Boolean, outW: Int, outH: Int,
+    ): Boolean {
+        val chainId = if (fast) "royale_fake_bloom" else p.chain   // thermal fallback keeps the Royale look
+        if (chainId in failedChains) return false
+        val chain = chains[chainId] ?: try {
+            RetroShaderChain(assets, chainId).also { it.init(); chains[chainId] = it }
+        } catch (e: RuntimeException) {
+            Log.e(TAG, "CRT-Royale chain $chainId failed", e)
+            failedChains += chainId
+            onChainError?.invoke(e.message ?: "unknown error")
+            return false
+        }
+        val l = computeLayout(p.copy(tube43 = false, overscan = 0f), outW, outH, videoAspect)
+
+        tOrig.ensure(l.cols, l.lines)
+        GLES30.glBindVertexArray(vao)
+        tOrig.bindForDraw()
+        GLES30.glUseProgram(pLinear.id)
+        bindOes(0, oesTex); pLinear.i1("uSrc", 0)
+        pLinear.m4("uTexMatrix", texMatrix)
+        pLinear.f2("uOutSize", tOrig.w.toFloat(), tOrig.h.toFloat())
+        pLinear.f4("uContentRect", l.cMinX, l.cMinY, l.cMaxX, l.cMaxY)
+        pLinear.f2("uSrcSize", videoW.toFloat(), videoH.toFloat())
+        pLinear.f1("uSaturation", 1f)
+        pLinear.i1("uTransfer", transfer); pLinear.f1("uCrtGamma", p.crtGamma)
+        pLinear.f1("uGain", p.brightness); pLinear.f1("uEncodeGamma", p.crtGamma)
+        draw()
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tOrig.tex)
+        chain.applyOriginalSampling()
+
+        val params = HashMap(chain.defaultParams)
+        params["geom_aspect_ratio_x"] = l.tubeW / l.tubeH
+        params["geom_aspect_ratio_y"] = 1f
+        params.putAll(p.chainParams)
+        val vp = intArrayOf(l.tubeX.roundToInt(), l.tubeY.roundToInt(), l.tubeW.roundToInt(), l.tubeH.roundToInt())
+        chain.render(tOrig.tex, tOrig.w, tOrig.h, vp, outW, outH, params)
+        return true
     }
 
     private fun blur(src: Target, dst: Target, dx: Float, dy: Float) {

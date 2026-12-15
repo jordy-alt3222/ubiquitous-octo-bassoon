@@ -254,7 +254,7 @@ class PlayerActivity : Activity() {
     private fun applyPreset() {
         val base = presets[presetIndex]
         renderer.preset = tuning.apply(base)
-        presetButton.text = base.name.substringBefore(" (")
+        presetButton.text = base.shortName
         glView.requestRender()
     }
 
@@ -304,6 +304,7 @@ class PlayerActivity : Activity() {
             { CrtPipeline(assets) },
             { surface -> player?.setVideoSurface(surface) },
             { msg -> toast("CRT shader failed, showing plain video: $msg"); renderer.bypass = true },
+            { msg -> toast(msg) },
         )
         glView.setRenderer(renderer)
         glView.renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
@@ -412,7 +413,7 @@ class PlayerActivity : Activity() {
             updateTuning(tuning.copy(linesOverride = lineChoices[it]))
         }
         val maskStart = ((if (tuning.maskStrength >= 0f) tuning.maskStrength else 1f - base.maskDark) * 100).toInt()
-        slider("Mask strength", 100, maskStart, { "$it%" }) { updateTuning(tuning.copy(maskStrength = it / 100f)) }
+        slider("Mask strength (built-in presets)", 100, maskStart, { "$it%" }) { updateTuning(tuning.copy(maskStrength = it / 100f)) }
         slider("Mask size", 3, tuning.maskSize, { if (it == 0) "preset" else "$it px per stripe" }) {
             updateTuning(tuning.copy(maskSize = it))
         }

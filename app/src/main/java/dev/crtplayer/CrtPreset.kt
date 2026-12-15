@@ -4,10 +4,18 @@ import android.content.Context
 import android.content.SharedPreferences
 import org.json.JSONObject
 
-/** One CRT look. Values come from assets/presets.json (shared with the desktop shader harness). */
+/**
+ * One CRT look. Values come from assets/presets.json (shared with the desktop shader harness).
+ * engine = "builtin" uses CrtPipeline's own shaders; engine = "royale" runs libretro's
+ * CRT-Royale passes through RetroShaderChain, with [chainParams] overriding Royale's defaults.
+ */
 data class CrtPreset(
     val id: String,
     val name: String,
+    val shortName: String,
+    val engine: String,
+    val chain: String,
+    val chainParams: Map<String, Float>,
     val lines: Int,
     val tube43: Boolean,
     val overscan: Float,
@@ -35,6 +43,8 @@ data class CrtPreset(
     val fast: Boolean,
     val snap: Boolean,
 ) {
+    val isRoyale get() = engine == "royale"
+
     /** Average light the phosphor mask lets through; used to compensate brightness. */
     fun maskMean(): Float = when (maskType) {
         0, 2 -> (1f + 2f * maskDark) / 3f
@@ -51,20 +61,25 @@ data class CrtPreset(
             val arr = JSONObject(text).getJSONArray("presets")
             return (0 until arr.length()).map { i ->
                 val o = arr.getJSONObject(i)
-                fun f(k: String) = o.getDouble(k).toFloat()
+                // Defaults = the Trinitron preset, so Royale entries only list what they need.
+                fun f(k: String, d: Double) = o.optDouble(k, d).toFloat()
+                val cp = LinkedHashMap<String, Float>()
+                o.optJSONObject("chainParams")?.let { j -> for (k in j.keys()) cp[k] = j.getDouble(k).toFloat() }
                 CrtPreset(
                     id = o.getString("id"), name = o.getString("name"),
-                    lines = o.getInt("lines"), tube43 = o.optBoolean("tube43", false),
-                    overscan = o.optDouble("overscan", 0.0).toFloat(),
-                    crtGamma = f("crtGamma"), outGamma = f("outGamma"), saturation = f("saturation"),
-                    sigmaH = f("sigmaH"), converge = f("converge"),
-                    sigmaMin = f("sigmaMin"), sigmaMax = f("sigmaMax"), sigmaPow = f("sigmaPow"),
-                    warpX = f("warpX"), warpY = f("warpY"), corner = f("corner"),
-                    maskType = o.getInt("maskType"), maskScale = f("maskScale"),
-                    maskDark = f("maskDark"), maskComp = f("maskComp"),
-                    halation = f("halation"), diffusion = f("diffusion"),
-                    bloom = f("bloom"), bloomThreshold = f("bloomThreshold"),
-                    brightness = f("brightness"), vignette = f("vignette"),
+                    shortName = o.optString("short", o.getString("name").substringBefore(" (")),
+                    engine = o.optString("engine", "builtin"), chain = o.optString("chain", ""), chainParams = cp,
+                    lines = o.optInt("lines", 480), tube43 = o.optBoolean("tube43", false),
+                    overscan = f("overscan", 0.0),
+                    crtGamma = f("crtGamma", 2.4), outGamma = f("outGamma", 2.2), saturation = f("saturation", 1.05),
+                    sigmaH = f("sigmaH", 0.55), converge = f("converge", 0.12),
+                    sigmaMin = f("sigmaMin", 0.06), sigmaMax = f("sigmaMax", 0.34), sigmaPow = f("sigmaPow", 0.55),
+                    warpX = f("warpX", 0.025), warpY = f("warpY", 0.035), corner = f("corner", 0.025),
+                    maskType = o.optInt("maskType", 0), maskScale = f("maskScale", 1.0),
+                    maskDark = f("maskDark", 0.10), maskComp = f("maskComp", 0.85),
+                    halation = f("halation", 0.07), diffusion = f("diffusion", 0.06),
+                    bloom = f("bloom", 0.30), bloomThreshold = f("bloomThreshold", 0.25),
+                    brightness = f("brightness", 1.10), vignette = f("vignette", 0.25),
                     fast = o.optBoolean("fast", false), snap = o.optBoolean("snap", true),
                 )
             }
@@ -75,23 +90,40 @@ data class CrtPreset(
 /** User adjustments layered on top of the selected preset (persisted). */
 data class Tuning(
     val linesOverride: Int = 0,        // 0 = use preset
-    val maskStrength: Float = -1f,     // -1 = use preset; else 0..1 (1 = real CRT, fully dark gaps)
+    val maskStrength: Float = -1f,     // -1 = use preset; else 0..1 (built-in presets only)
     val maskSize: Int = 0,             // 0 = preset, else display px per phosphor stripe
     val curvature: Float = 1f,         // multiplier
     val glow: Float = 1f,              // multiplier for halation / diffusion / bloom
     val brightness: Float = 1f,        // multiplier
     val maxScreenBrightness: Boolean = true,
 ) {
-    fun apply(p: CrtPreset): CrtPreset = p.copy(
-        lines = if (linesOverride > 0) linesOverride else p.lines,
-        maskDark = if (maskStrength >= 0f) 1f - maskStrength else p.maskDark,
-        maskScale = if (maskSize > 0) maskSize.toFloat() else p.maskScale,
-        warpX = p.warpX * curvature, warpY = p.warpY * curvature, corner = p.corner * curvature.coerceAtMost(1.5f),
-        halation = (p.halation * glow).coerceAtMost(0.5f),
-        diffusion = (p.diffusion * glow).coerceAtMost(0.5f),
-        bloom = p.bloom * glow,
-        brightness = p.brightness * brightness,
-    )
+    fun apply(p: CrtPreset): CrtPreset {
+        val base = p.copy(
+            lines = if (linesOverride > 0) linesOverride else p.lines,
+            brightness = p.brightness * brightness,
+        )
+        if (p.isRoyale) {
+            // Map the same sliders onto CRT-Royale's own shader parameters.
+            val cp = LinkedHashMap(p.chainParams)
+            val curvedMode = cp["geom_mode_runtime"] ?: 0f
+            if (curvedMode > 0f) {
+                if (curvature < 0.05f) cp["geom_mode_runtime"] = 0f
+                else cp["geom_radius"] = (cp["geom_radius"] ?: 2f) / curvature
+            }
+            cp["diffusion_weight"] = ((cp["diffusion_weight"] ?: 0.075f) * glow).coerceIn(0f, 1f)
+            cp["halation_weight"] = ((cp["halation_weight"] ?: 0f) + (glow - 1f).coerceAtLeast(0f) * 0.1f).coerceIn(0f, 1f)
+            if (maskSize > 0) cp["mask_triad_size_desired"] = 3f * maskSize
+            return base.copy(chainParams = cp)
+        }
+        return base.copy(
+            maskDark = if (maskStrength >= 0f) 1f - maskStrength else p.maskDark,
+            maskScale = if (maskSize > 0) maskSize.toFloat() else p.maskScale,
+            warpX = p.warpX * curvature, warpY = p.warpY * curvature, corner = p.corner * curvature.coerceAtMost(1.5f),
+            halation = (p.halation * glow).coerceAtMost(0.5f),
+            diffusion = (p.diffusion * glow).coerceAtMost(0.5f),
+            bloom = p.bloom * glow,
+        )
+    }
 
     fun save(prefs: SharedPreferences) = prefs.edit()
         .putInt("t_lines", linesOverride).putFloat("t_mask", maskStrength).putInt("t_masksize", maskSize)

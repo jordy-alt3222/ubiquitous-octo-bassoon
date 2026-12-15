@@ -27,6 +27,7 @@ class CrtRenderer(
     private val pipelineFactory: () -> CrtPipeline,
     private val onVideoSurface: (Surface) -> Unit,
     private val onError: (String) -> Unit,
+    private val onNotice: (String) -> Unit,
 ) : GLSurfaceView.Renderer, SurfaceTexture.OnFrameAvailableListener {
 
     @Volatile var preset: CrtPreset? = null
@@ -58,7 +59,13 @@ class CrtRenderer(
     override fun onSurfaceCreated(unused: GL10?, config: EGLConfig?) {
         try {
             pipeline?.let { /* context was lost; old GL objects are already gone */ }
-            pipeline = pipelineFactory().also { it.init() }
+            pipeline = pipelineFactory().also { pipe ->
+                pipe.init()
+                pipe.onChainError = { msg ->
+                    view.post { onNotice("CRT-Royale couldn't start on this phone, using the built-in CRT shader instead. ($msg)") }
+                }
+                preset?.let { pipe.prewarm(it) }
+            }
             failed = false
         } catch (e: RuntimeException) {
             Log.e(TAG, "pipeline init failed", e)

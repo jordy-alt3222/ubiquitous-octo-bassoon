@@ -1,10 +1,17 @@
 # CRT Player for Pixel 10
 
-An Android video player for local files that also works as a Stremio external player. Every frame is drawn through a multi-pass CRT shader pipeline modelled on CRT-Royale, tuned for the Google Pixel 10 (Tensor G5, PowerVR DXT-48-1536 GPU, 1080 × 2424 panel).
+An Android video player for local files that also works as a Stremio external player. Every frame is drawn through CRT shaders, tuned for the Google Pixel 10 (Tensor G5, PowerVR DXT-48-1536 GPU, 1080 × 2424 panel). It has two shader engines:
 
-![Presets](docs/preview-presets.jpg)
+- **CRT-Royale, the original code** (default): TroggleMonkey's 12-pass shader from libretro, run through a RetroArch-compatible preset runner. See section 4.
+- **A built-in, lighter pipeline** with five more presets, also used if Royale can't start.
 
-*The five presets at Pixel 10 resolution, rendered by the real shader files on a desktop software GPU, with 1:1 zooms inset. Phone screens will look different, especially the mask (see "What you'll miss").*
+![CRT-Royale running in the app's pipeline](docs/royale-curved.jpg)
+
+*CRT-Royale's own passes and phosphor-mask textures at Pixel 10 resolution, with Royale's spherical curvature (`geom_mode 1`). Rendered by the same GLES shader files the app ships, on a desktop software GPU.*
+
+![Built-in presets](docs/preview-presets.jpg)
+
+*The five built-in presets, with 1:1 zooms inset. Phone screens will look different, especially the mask (see "What you'll miss").*
 
 ---
 
@@ -62,9 +69,9 @@ The APK is signed with the SDK's debug key, so no release keystore is needed.
 - **Local files:** open CRT Player and tap **Open a video on this phone**. You can also use Share › CRT Player from Photos or Files.
 - **Stremio:** go to Settings › Player › *Play in external player* and pick **"Let Android choose"**. Then pick a stream and choose **CRT Player**. Tap **Always** to skip the prompt next time. The *M3U Playlist* option works too.
 - **In the player:** tap the screen to show the controls.
-  - **Preset** cycles between Trinitron, Consumer TV (slot mask), PVM 240p-style, Shadow mask and Battery saver.
+  - **Preset** cycles: **Royale curved** (default), **Royale flat** (Royale's stock settings), **Royale fast** (Royale's own fake-bloom preset), then the built-in Trinitron, Consumer TV, PVM 240p, Shadow mask and Battery saver.
   - **CRT: on/off** switches to the plain video so you can compare.
-  - **Tune** opens sliders for scanlines, mask strength and size, curvature, glow, brightness, and the max-screen-brightness switch.
+  - **Tune** opens sliders for scanlines, mask strength and size, curvature, glow, brightness, and the max-screen-brightness switch. For Royale presets they drive Royale's own parameters (`geom_radius`, `diffusion_weight`, `halation_weight`, `mask_triad_size_desired`). Mask strength applies to built-in presets only, because Royale's mask comes from its texture images.
 
 ---
 
@@ -76,7 +83,24 @@ The APK is signed with the SDK's debug key, so no release keystore is needed.
 | **Rendering: OpenGL ES 3.2, not Vulkan** | (1) Decoded frames reach the shader with no copies through `SurfaceTexture` → `GL_TEXTURE_EXTERNAL_OES`. Doing the same in Vulkan needs AHardwareBuffer import plus YCbCr sampler conversion, and that is extra driver surface to get wrong. (2) The Pixel 10's PowerVR Vulkan driver has documented regressions; reviewers found some workloads slower under Vulkan than OpenGL. (3) This workload is a few full-screen passes, so Vulkan's main advantage, low CPU overhead per draw call, doesn't apply. The GPU-side cost would be identical. |
 | **Architecture** | Plain `Activity` classes with no framework, and a `GLSurfaceView` that draws **only when a new video frame arrives**, so the GPU idles between film frames. Each frame's vsync-aligned release time from ExoPlayer is passed to `eglPresentationTimeANDROID`. `Surface.setFrameRate` lets the panel pick a rate the video divides into evenly (24p → 120 Hz). Subtitles are drawn crisp on top of the CRT image. |
 
-### The shader pipeline (Pixel 10 budget)
+### CRT-Royale, the original code
+
+The app runs libretro's `crt-royale.glslp` (12 passes) and `crt-royale-fake-bloom.glslp` (9 passes). It uses TroggleMonkey's shader code and his six phosphor-mask texture images.
+
+- **How it runs.** `RetroShaderChain.kt` reproduces what RetroArch's GLSL driver does around a preset: the `VertexCoord`/`TexCoord` quad, `Texture`/`TextureSize`/`InputSize`/`OutputSize`/`FrameCount`, `PassPrevN` aliases, mask lookup textures, source/viewport/absolute pass scaling, sRGB framebuffers, mipmapped inputs and wrap modes. Royale's settings are live uniforms (RetroArch's `PARAMETER_UNIFORM` mode), filled with Royale's own defaults.
+- **Why the files had to be converted.** Libretro's GLSL Royale was written for desktop OpenGL and doesn't compile on Android's OpenGL ES. It gives global variables non-constant starting values, which ES forbids. That's why RetroArch on Android normally runs Royale through Vulkan instead. `tools/royale_gles.py` fixes this mechanically:
+  1. It runs each pass through a C preprocessor once per shader stage, using the macros a GLES 3 RetroArch build would see.
+  2. It moves each offending initial value into an init function that `main()` calls first.
+  No maths is changed. All 24 shader stages then compile and link on GLES 3.2.
+- **Two settings changed from stock** (`tools/royale_build.py`):
+  - `interlace_detect = false`. Royale treats input taller than 288 lines as interlaced, which would make film flicker field by field.
+  - `geom_max_aspect_ratio = 16/9`, for a widescreen tube. Royale's mask-resize scale works out to the same 0.0625 either way.
+  - The "Royale curved" preset also turns on Royale's spherical geometry, `geom_mode 1`.
+- **Input.** The app's first pass downsamples the video to a gamma-encoded CRT raster (640×360 on the Pixel 10, 3 px per scanline). That's the "Original" frame Royale expects from a game console core.
+- **Source.** Royale's untouched originals are in `third_party/crt-royale/`. Regenerate the app's copies with `python3 tools/royale_build.py <glsl-shaders checkout> app/src/main/assets/royale`; the output matches the shipped files byte for byte. Preview on a computer with `python3 tools/retro_runner.py frame.png app/src/main/assets/royale/royale.json out.png --set=geom_mode_runtime=1`.
+- **Cost.** Royale runs five passes at full screen resolution, against one for the built-in pipeline. On a desktop software renderer it took about 3× as long per frame as the built-in pipeline. My unmeasured estimate is that it's comfortable at 24–30 fps on the Pixel 10's GPU, and the heaviest load at 60 fps. When the phone reports it's getting warm, the app switches from full Royale to Royale's fake-bloom preset.
+
+### The built-in shader pipeline (Pixel 10 budget)
 
 ```
 video ─P0 linearize→ 640×360 ─P1 h-beam→ 1920×360 ─┐
@@ -109,7 +133,11 @@ To tune the shaders on a computer, run `python3 tools/harness.py frame.png trini
 
 ### Shader fidelity compared with desktop CRT-Royale
 
-- **It's a re-implementation, not a line-for-line port.** Royale is about 12 passes and thousands of lines of Cg/slang. This app keeps its core models: linear-light processing, the brightness-dependent energy-conserving beam, halation, diffusion, mask brightness compensation and bloom. It folds them into 6 passes. Here is what changes:
+- **The Royale presets run Royale's own code**, converted mechanically so it compiles on GLES (see section 4). What you lose compared with desktop RetroArch:
+  - **Interlacing.** It's switched off, which is deliberate for video.
+  - **Phone resolution.** A 1080-pixel-tall panel and roughly 3-pixel phosphor triads limit what Royale can draw (see below).
+  - **The slang version.** Royale's newer slang/Vulkan version and community variants, such as crt-royale-kurozumi, aren't included.
+- **The built-in presets are a lighter re-implementation.** They keep Royale's core models: linear-light processing, the brightness-dependent energy-conserving beam, halation, diffusion, mask brightness compensation and bloom. They fold them into 6 passes. Here is what changes compared with Royale:
   - **Mask from photos vs. procedural mask.** Royale resamples phosphor-mask textures with Lanczos filtering, *on the tube surface*, so the mask curves with the glass. Here the mask is procedural and drawn in **screen space**, so its stripes stay straight at the curved edges. On a 1080-pixel panel a curved mask would cause bad moiré, so this is the right trade, but it is less physically correct.
   - **Bloom.** Royale computes bloom from the real light overflow at full resolution. Here bloom is estimated from a low-resolution blur, so small specular highlights don't bleed quite as precisely.
   - **Geometry.** Royale's geometry pass models sphere or cylinder tubes, tilt and multi-sample anti-aliasing. Here it's one barrel warp.
@@ -136,14 +164,14 @@ Files open through the system picker only. There's no library view, no remembere
 
 ### Battery, heat and performance
 
-- **The shaders are cheap by design** (see the estimates above), and the GPU only wakes once per video frame. A 24 fps film costs 24 GPU frames a second, not 120.
+- **The built-in shaders are cheap by design**, and the GPU only wakes once per video frame. A 24 fps film costs 24 GPU frames a second, not 120. **CRT-Royale is considerably heavier**, with five full-resolution passes per frame. Expect more heat and drain from it; "Royale fast" and the built-in presets are the battery-friendly options.
 - **The biggest battery cost is the "max screen brightness" option**, which is on by default to offset mask dimming. Turn it off in Tune for long sessions. After that, the main costs are network streaming and decoding.
 - **Heat.** Tensor G5's GPU is roughly Adreno 740 class. If the phone heats up during a long 4K HDR stream, the lite mode takes over automatically. I haven't measured battery drain or temperatures on a real Pixel 10, so treat these figures as estimates.
 
 ### Licensing
 
-- The CRT-Royale sources carry **GPL-2.0-or-later** notices from TroggleMonkey. Check the headers in `libretro/slang-shaders` before you redistribute. That repository mixes licences: GPLv1+, GPLv2+, GPLv3+, MIT and public domain, decided shader by shader. The GLSL collection is packaged as GPLv3.
-- These shaders re-implement Royale's algorithms rather than copying its code. They are closely derived, though, so to be safe the whole project is licensed **GPL-3.0-or-later** (see `LICENSE`). That licence is compatible with Royale's GPLv2+ and with Media3's Apache-2.0. The shadow-mask pattern follows Timothy Lottes' public-domain shader.
+- **This app includes CRT-Royale's code and mask images**, © 2014 TroggleMonkey. They are licensed **GPL-2.0-or-later**: every source header says "version 2 of the License, or any later version", and `third_party/crt-royale/LICENSE.TXT` is the GPLv2. The two blur passes are from the same libretro collection.
+- The whole app is licensed **GPL-3.0-or-later** (see `LICENSE`). That's allowed because Royale's "or any later version" covers GPLv3, and GPLv3 is compatible with Media3's Apache-2.0. Royale's copyright notices are kept in every converted file, and the unmodified originals plus the conversion scripts are in the repo, which covers the GPL's source requirement. The built-in shadow-mask pattern follows Timothy Lottes' public-domain shader.
 - **What that means for you:**
   - Using it yourself carries no obligations.
   - If you **distribute** the APK, even for free, you must provide the source under the GPL.

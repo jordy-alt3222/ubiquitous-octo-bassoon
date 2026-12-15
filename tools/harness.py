@@ -125,6 +125,7 @@ def run(img_path, pid, out, W=2424, H=1080, fast=False):
     gl.glUniformMatrix4fv(gl.glGetUniformLocation(p0, b"uTexMatrix"), 1, 0, ident)
     U(p0, "uOutSize", Wc, L); U(p0, "uContentRect", *content); U(p0, "uSrcSize", vw, vh)
     U(p0, "uSaturation", P["saturation"]); U(p0, "uTransfer", 1 if "--pq" in sys.argv else 0); U(p0, "uCrtGamma", P["crtGamma"])
+    U(p0, "uGain", 1.0); U(p0, "uEncodeGamma", 0.0)
     draw(p0, A[1], Wc, L)
     gl.glUseProgram(p1); bind(0, A[0], p1, "uSrc"); U(p1, "uSrcSize", Wc, L); U(p1, "uOutSize", Wo, L)
     U(p1, "uSigmaH", P["sigmaH"]); U(p1, "uConverge", 0.0 if fast else P["converge"])

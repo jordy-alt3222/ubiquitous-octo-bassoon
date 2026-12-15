@@ -1,6 +1,46 @@
 {
-  "comment": "CRT presets tuned for the Pixel 10 (1080 px panel height, PowerVR DXT-48-1536). 'lines' is nominal: with snap=true it is reduced to a whole number of display pixels per scanline (480 -> 360 on a 1080 px panel, 427 on a Pixel 10 Pro). Shared by the app and the shader test harness.",
+  "comment": "CRT presets tuned for the Pixel 10 (1080 px panel height, PowerVR DXT-48-1536). 'lines' is nominal: with snap=true it is reduced to a whole number of display pixels per scanline (480 -> 360 on a 1080 px panel, 427 on a Pixel 10 Pro). Shared by the app and the shader test harness. Presets with engine=royale run libretro's CRT-Royale passes (assets/royale/*.json); chainParams override Royale's stock shader parameters.",
   "presets": [
+    {
+      "id": "royale",
+      "name": "CRT-Royale (original code, curved)",
+      "engine": "royale",
+      "chain": "royale",
+      "lines": 480,
+      "crtGamma": 2.4,
+      "brightness": 1.0,
+      "snap": true,
+      "chainParams": {
+        "geom_mode_runtime": 1.0
+      },
+      "short": "Royale curved"
+    },
+    {
+      "id": "royale_flat",
+      "name": "CRT-Royale (original code, stock flat)",
+      "engine": "royale",
+      "chain": "royale",
+      "lines": 480,
+      "crtGamma": 2.4,
+      "brightness": 1.0,
+      "snap": true,
+      "chainParams": {},
+      "short": "Royale flat"
+    },
+    {
+      "id": "royale_fast",
+      "name": "CRT-Royale fake-bloom (original code, faster)",
+      "engine": "royale",
+      "chain": "royale_fake_bloom",
+      "lines": 480,
+      "crtGamma": 2.4,
+      "brightness": 1.0,
+      "snap": true,
+      "chainParams": {
+        "geom_mode_runtime": 1.0
+      },
+      "short": "Royale fast"
+    },
     {
       "id": "trinitron",
       "name": "Trinitron (aperture grille)",
@@ -28,7 +68,8 @@
       "bloomThreshold": 0.25,
       "brightness": 1.1,
       "vignette": 0.25,
-      "snap": true
+      "snap": true,
+      "short": "Trinitron"
     },
     {
       "id": "slot_tv",
@@ -57,7 +98,8 @@
       "bloomThreshold": 0.22,
       "brightness": 1.12,
       "vignette": 0.35,
-      "snap": true
+      "snap": true,
+      "short": "Consumer TV"
     },
     {
       "id": "pvm240",
@@ -86,7 +128,8 @@
       "bloomThreshold": 0.3,
       "brightness": 1.08,
       "vignette": 0.2,
-      "snap": true
+      "snap": true,
+      "short": "PVM 240p"
     },
     {
       "id": "shadow",
@@ -115,7 +158,8 @@
       "bloomThreshold": 0.25,
       "brightness": 1.12,
       "vignette": 0.3,
-      "snap": true
+      "snap": true,
+      "short": "Shadow mask"
     },
     {
       "id": "saver",
@@ -145,7 +189,8 @@
       "bloomThreshold": 0.3,
       "brightness": 1.05,
       "vignette": 0.2,
-      "snap": true
+      "snap": true,
+      "short": "Battery saver"
     }
   ]
 }
